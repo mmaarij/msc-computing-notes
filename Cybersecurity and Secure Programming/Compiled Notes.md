@@ -1405,7 +1405,7 @@
 ### Object-Level Authorisation (Preventing BOLA / IDOR)
 
 - **What is BOLA / IDOR?**
-  - **Broken Object Level Authorisation (BOLA)**, also known as **Insecure Direct Object Reference (IDOR)**, occurs when an application takes a record identifier from the request (such as `/purchases/7201` or `?invoiceId=7201`), verifies that the caller is logged in, and fetches the record from the database **without verifying that the logged-in account is authorised to access that specific object**.
+  - **Broken Object Level Authorisation (BOLA / OWASP API1:2023)**, also known as **Insecure Direct Object Reference (IDOR)**, occurs when an application takes a record identifier from the request (such as `/purchases/7201` or `?invoiceId=7201`), verifies that the caller is logged in, and fetches the record from the database **without verifying that the logged-in account is authorised to access that specific object**.
   - This is a **horizontal access control failure**: Customer Omar (`role: "customer"`) accesses a resource belonging to peer Customer Lina (`role: "customer"`) at the same privilege level.
 
 - **Server-Side Object-Level Policy Implementation:**
@@ -1429,7 +1429,7 @@
 ### Function-Level Authorisation (Preventing BFLA)
 
 - **What is BFLA?**
-  - **Broken Function Level Authorisation (BFLA)** occurs when an administrative or privileged action endpoint (such as `POST /purchases/7201/refund` or `DELETE /api/users/42`) fails to verify the caller's role on the server, assuming that because the *"Issue Refund"* button is hidden in the customer UI, customers won't call the endpoint.
+  - **Broken Function Level Authorisation (BFLA / OWASP API5:2023)** occurs when an administrative or privileged action endpoint (such as `POST /purchases/7201/refund` or `DELETE /api/users/42`) fails to verify the caller's role on the server, assuming that because the *"Issue Refund"* button is hidden in the customer UI, customers won't call the endpoint.
   - This is a **vertical access control failure**: a standard customer invokes a function reserved for a higher privilege role (`"support"` or `"admin"`).
 
 - **Server-Side Function-Level Policy Implementation:**
@@ -1525,3 +1525,592 @@
   1. **Never Perform State Changes on `GET` Requests:** `SameSite=Lax` allows cross-site top-level `GET` navigations to carry cookies. If your application deletes an order or issues a refund via `GET /orders/7201/delete`, an attacker only needs to trick a user into clicking a normal link (or opening a popup window) to trigger the state change! All state-changing actions must require `POST`, `PUT`, `PATCH`, or `DELETE`.
   2. **Use `SameSite=Lax` (or `Strict`) on Session Cookies:** Blocks standard cross-site `POST` form submissions from external domains by default.
   3. **Enforce Anti-CSRF Tokens and `Origin`/`Referer` Header Verification:** For sensitive state-changing actions (and to protect against same-site subdomain attacks where `SameSite` does not trigger), validate a cryptographically random, session-bound **CSRF token** and verify that the request's `Origin` header matches the exact expected application origin.
+
+
+* * *
+
+# Week 8: SQL Injection
+
+## Understanding SQL Injection and the Data-Instruction Boundary
+
+- **Core Definition:** **SQL injection (SQLi)** is a failure to keep **application data** separate from **database instructions** (categorised under **OWASP A05: Injection**).
+- **Root Cause:** When an application constructs a SQL command by concatenating or interpolating untrusted input directly into query text, the database parser cannot tell where the developer's intended SQL syntax ends and where user-supplied data begins.
+- **Why Separation Must Be Preserved Everywhere:** The primary defence is to preserve the boundary between query structure and data **every time** the application communicates with the database—across search boxes, authentication lookups, background batch updates, and reporting queries alike.
+
+### Vulnerable String Concatenation vs Safe Parameterised Queries
+
+- **Vulnerable Pattern (Data Crosses into SQL Structure):**
+
+```python
+# UNSAFE: user input is interpolated directly into SQL text
+query = (
+    "SELECT id, order_ref, total FROM orders "
+    f"WHERE customer_name = '{search_name}'"
+)
+cursor.execute(query)
+```
+
+- If an ordinary user searches for `O'Connor`, the apostrophe terminates the string literal early and triggers a database syntax error. If an attacker submits `' OR '1'='1`, the injected syntax alters the `WHERE` predicate and bypasses intended filtering.
+- **Safe Pattern (Driver-Level Parameter Binding):**
+
+```python
+# SAFE: fixed SQL template with bound data parameter
+query = (
+    "SELECT id, order_ref, total FROM orders "
+    "WHERE customer_name = %s"
+)
+cursor.execute(query, (search_name,))
+```
+
+- **Why Parameter Binding Works:** The application sends the fixed SQL statement structure (`WHERE customer_name = %s`) and the parameter value (`search_name`) **separately** to the database driver. The database parses and compiles the query structure first, then binds the supplied value strictly as a scalar data literal—so punctuation, quotes, and SQL keywords inside `search_name` can never alter query syntax.
+
+* * *
+
+## Keeping Query Structure Separate from Data
+
+### Binding Values Through the Database Driver
+
+- **Fixed Statements with Separate Parameters:** Keep SQL queries as fixed, static statement templates and pass all variable data—such as names, search terms, filters, and identifiers—as bound parameters (`?`, `%s`, `$1`, or `:param`).
+- **Why Escaping or Blocklisting Is Inferior:** Attempting to strip keywords (`SELECT`, `UNION`, `--`) or manually escape quotes breaks legitimate user data (such as names with apostrophes or technical text), fails across different encodings/SQL dialects, and still leaves unquoted numeric contexts vulnerable. Parameter binding eliminates the entire injection class at the driver boundary.
+
+### Mapping Structural Choices to Known Options (Allowlisting)
+
+- **The Limitation of Value Parameters:** Database drivers can bind **data values** (strings, numbers, dates), but value parameters generally **cannot** stand in for **SQL identifiers** (table names, column names) or **SQL keywords** (`ASC`, `DESC`, `ORDER BY` expressions).
+- **Safe Allowlist Mapping Pattern:** When a user chooses a sort column, sort direction, or grouping option in the UI, map that external input through a fixed allowlist dictionary in application code to known, hardcoded SQL fragments—and reject or fall back to a documented default for any unknown value:
+
+```python
+# SAFE: map user-facing sort keys to fixed SQL clauses
+SORT_OPTIONS = {
+    "date_desc": "created_at DESC",
+    "date_asc": "created_at ASC",
+    "total_desc": "total_amount DESC",
+}
+
+order_clause = SORT_OPTIONS.get(requested_sort)
+if order_clause is None:
+    raise ValueError("Unsupported sort option")
+
+query = (
+    "SELECT id, created_at, total_amount FROM orders "
+    f"WHERE owner_id = %s ORDER BY {order_clause}"
+)
+cursor.execute(query, (current_user.id,))
+```
+
+- Notice that `requested_sort` **never** enters the SQL string directly; only the hardcoded string from `SORT_OPTIONS` is interpolated, while `current_user.id` remains a bound parameter.
+
+### Checking Every Query Path (ORMs and Raw SQL)
+
+- **ORMs Are Not Automatic Immunity:** An Object-Relational Mapper (ORM) automatically parameterises ordinary model lookups (`Order.objects.filter(customer=name)`), which protects standard CRUD paths.
+- **Where Unsafe Query Construction Hides:** Developers must systematically audit **every** database interaction path, especially:
+  - Raw SQL escape hatches (`raw()`, `execute()`, `knex.raw()`, native queries)
+  - Custom dynamic filter builders and multi-field search screens
+  - Reporting, analytics, and CSV export modules that build complex queries dynamically
+  - Dynamic `ORDER BY`, `GROUP BY`, and `HAVING` fragments
+
+| Query Component | Safe Construction Method | Common Pitfall to Avoid |
+| :--- | :--- | :--- |
+| **Filter Values** (names, IDs, dates, search strings) | **Driver Parameter Binding** (`?`, `%s`, `$1`, `:name`) | String formatting (`f"..."`, `+`, `%`) inside SQL text |
+| **Structural Elements** (sort column, direction, table/view choice) | **Strict Allowlist Lookup** mapping input keys to fixed SQL constants | Passing user input straight into `ORDER BY {col}` |
+| **ORM Queries** | Standard ORM filter/builder methods with bound arguments | Dropping into raw SQL strings or string-interpolated `extra()` clauses |
+
+* * *
+
+## Reducing Exposure at the Database Boundary
+
+Even when all queries are parameterised, **defence in depth** reduces the impact if a coding mistake or misconfiguration ever occurs at the database boundary.
+
+### Validating Business Rules in the Application
+
+- **Reject Invalid Domain Inputs Early:** Validate input format, ranges, and business semantics in application logic before touching the database—for example, reject an impossible date range (`end_date < start_date`), a negative quantity, or an unsupported filter category.
+- **Validation Complements—Never Replaces—Binding:** Always **continue binding values through the driver after validation**. Valid business data can still contain quotes, hyphens, or semicolons (e.g., `O'Connor`, `Smith-Jones`).
+
+### Scoping the Application's Database Account (Least Privilege)
+
+- **Separate Accounts by Role and Purpose:** Never connect web applications or reporting jobs to the database as an administrative superuser (`root`, `sa`, `dbo`).
+- **Concrete Account Separation:**
+
+  | Service / Task | Permitted Database Privileges | Explicitly Denied |
+  | :--- | :--- | :--- |
+  | **Read-Only Reporting Service** | `SELECT` on specific approved reporting tables or views only | `INSERT`, `UPDATE`, `DELETE`, DDL (`ALTER`, `DROP`), system catalog writes |
+  | **Application Runtime Account** | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on application tables needed by the service | Schema changes (`CREATE`, `ALTER`, `DROP`), user/role management (`GRANT`), OS file/command extensions |
+  | **Schema Migration / Admin Account** | Controlled DDL privileges used only during deployment pipelines or DBA maintenance | Never configured in web app runtime credentials |
+
+- If a vulnerability ever occurred in a read-only reporting endpoint, a properly scoped account prevents an attacker from modifying data, dropping tables, or reading unrelated schemas.
+
+### Handling Database Failures Safely
+
+- **Client-Facing Response:** Return a concise, generic error message (e.g., `"Unable to complete request. Reference: req-8a41f"`) without exposing SQL syntax, table/column names, driver versions, or raw database error codes (preventing error-based SQLi reconnaissance and **OWASP A10: Mishandling of Exceptional Conditions**).
+- **Protected Server-Side Logging:** Log the **correlation ID** together with sufficient diagnostic context (endpoint, query name, error class) for authorised engineers to investigate, while **omitting credentials, raw passwords, and sensitive personal data**.
+
+* * *
+
+## Verifying SQL Injection Fixes with Ordinary and Adversarial Use Cases
+
+Testing must verify both **functional correctness on realistic inputs** and **security enforcement at the data-access boundary**:
+
+1. **Start with a Realistic Record (`O'Connor` Test):**
+   - Search for a realistic surname containing punctuation, such as **`O'Connor`**.
+   - A properly parameterised query returns the exact intended matches while preserving the apostrophe intact—without throwing a SQL syntax error or mangling the stored/displayed string.
+
+2. **Check Both Structure and Record Authorisation:**
+   - Verify that an unsupported sort or filter option (e.g., `sort=total;DROP TABLE orders`) is cleanly **rejected** or mapped to the documented default.
+   - Verify that returned rows stay strictly within the **signed-in user's authorised records** (confirming that fixing SQL injection does not mask a broken object-level access control flaw).
+
+3. **Test the Data-Access Layer Directly:**
+   - Write automated tests confirming that the database driver receives the **fixed SQL statement template** and **each parameter value separately**.
+   - Cover **search endpoints, update operations, and reporting queries** so that a future refactor cannot silently reintroduce unsafe string concatenation.
+
+* * *
+
+# Week 9: OS Command Injection
+
+## Understanding OS Command Injection and Process Boundaries
+
+- **Core Definition:** **OS command injection** occurs when an application passes untrusted data into an **operating-system command interpreter (shell)** such as `/bin/sh`, `bash`, `cmd.exe`, or PowerShell.
+- **How Exploitation Occurs:** When a shell parses a single combined command string, shell metacharacters—such as `;`, `&&`, `||`, `|`, `` `...` ``, `$(...)`, `&`, and redirection operators (`>`, `<`)—cause the interpreter to split the string and execute attacker-chosen OS commands with the privileges of the application process.
+- **Every Input Path Can Reach a Process Boundary:** Do not inspect only direct HTTP parameters. Review **every boundary** where untrusted input can influence an OS process call:
+  - Direct web request fields (query parameters, JSON bodies, headers)
+  - **Uploaded files** and user-supplied filenames (e.g., `invoice;id;.png`)
+  - **Background jobs** and message-queue payloads (e.g., PDF converters, video/image thumbnail workers)
+  - **Stored database records** later read by a scheduled script or maintenance worker (**second-order command injection**)
+
+* * *
+
+## Prefer a Library to a Shell Command
+
+### Choosing an Application API Over Shell Invocation
+
+- **Eliminate the Subprocess Whenever Possible:** The safest OS command is one that is never executed. Whenever a native language library or application API exists for the task, use it directly in-process.
+- **Example:** Instead of shelling out to `convert` or `ffmpeg` via a command string to inspect or resize an uploaded image, use an in-process **image-processing library** (such as Python's Pillow or Node's Sharp) that reads bytes and transforms pixels without ever spawning a shell.
+
+### Fixing the Executable and Disabling Shell Execution
+
+- **When a Subprocess Is Unavoidable:**
+  1. **Hardcode/fix the executable path** in application code (never let user input choose which program runs).
+  2. **Pass arguments individually as an explicit array/list** through a process API with **shell execution disabled** (`shell=False` in Python `subprocess.run`, `execFile` / `spawn` with `shell: false` in Node.js).
+
+```python
+import subprocess
+
+# UNSAFE: shell=True invokes /bin/sh and interprets metacharacters
+subprocess.run(f"convert {input_path} -resize 200x200 {output_path}", shell=True)
+
+# SAFER: fixed executable, explicit argv list, shell disabled
+subprocess.run(
+    ["/usr/bin/convert", "--", safe_input_path, "-resize", "200x200", safe_output_path],
+    shell=False,
+    check=True,
+    timeout=15,
+)
+```
+
+- With `shell=False`, the OS kernel invokes `/usr/bin/convert` directly via `execve()` and hands each array element verbatim in `argv[]`—no shell parses `;`, `|`, spaces, or `$(...)`.
+
+### Keeping Argument Validation Even Without a Shell (Argument Injection)
+
+- **Why Disabling the Shell Alone Is Not Enough:** Even when `shell=False` completely prevents shell command chaining, **the target executable itself still parses its own `argv[]` arguments**.
+- **Argument Injection Risk:** Many command-line tools treat arguments beginning with `-` or `--` as **options, flags, configuration overrides, or arbitrary file destinations** (for instance, an attacker supplying a filename like `--write-out=/tmp/evil` or `-exec`).
+- **Defensive Rules for Arguments:**
+  - Validate every argument strictly against the exact **formats, character sets, and allowed choices** the task requires (e.g., server-generated random filenames inside a fixed staging directory rather than raw user filenames).
+  - Reject unexpected leading hyphens (`-`) or path traversal sequences (`..`, `/`, `\`).
+  - Use the standard end-of-options separator (`--`) before positional file arguments where the target tool supports it.
+
+| Approach | Shell Chaining Blocked? | Argument Injection Blocked? | Recommendation |
+| :--- | :---: | :---: | :--- |
+| **Concatenated string + `shell=True`** | No | No | Never use with untrusted input |
+| **Fixed executable + `argv` list + `shell=False`** | **Yes** | Not automatically | Minimum baseline when subprocess is required |
+| **Fixed executable + `shell=False` + strict argument validation** | **Yes** | **Yes** | Recommended when an external binary is necessary |
+| **Native in-process library / API** | **Yes** | **Yes** (no CLI flag parser) | **Best choice** wherever a library exists |
+
+* * *
+
+## Constraining What a Worker Can Do
+
+When an application must run external tools (for example, an asynchronous image thumbnail or document conversion worker), **containment** limits the blast radius if the invoked binary itself contains a vulnerability or encounters malformed input.
+
+### Giving the Worker a Narrow Job (Least Privilege)
+
+- **Scoped Permissions:** A thumbnail worker needs read access only to its designated **input staging location** and write access only to its designated **output location**.
+- **Dedicated Restricted Account and Environment:**
+  - Run the worker under a dedicated non-privileged OS account with minimal filesystem permissions (no write access to application code, web root, or system directories).
+  - Provide a stripped, minimal environment (explicit `PATH`, no inherited database passwords, cloud API keys, or admin tokens that the worker does not need).
+  - Where possible, isolate the worker in a container, sandbox, or restricted network namespace with no outbound internet access.
+
+### Setting Execution Limits and Clean Failure Handling
+
+- **Resource and Time Boundaries:** Apply explicit **execution timeouts** (e.g., `timeout=15` seconds), maximum **input file size limits**, maximum pixel/page bounds, and **output size caps** (defending against decompression bombs and runaway CPU/RAM consumption).
+- **Safe Failure State (Fail Closed):** If a conversion times out, crashes, or returns a non-zero exit code, ensure the job processor **never leaves the job marked as `complete`**. Mark the job as failed, delete partial output files, and release temporary disk/memory resources.
+
+### Keeping Operational Details in Protected Logs
+
+- **Server-Side Audit Trail:** Log the **operation type**, **job identifier**, **exit status**, duration, and failure reason in protected operational logs so engineers can diagnose failures.
+- **Safe User-Facing Response:** Return a clean, documented status message to the user (e.g., `"Image conversion failed"`) **without exposing server file paths, OS usernames, binary versions, raw `stderr` output, or internal configuration**.
+
+* * *
+
+## Reviewing and Testing Process Boundaries
+
+1. **Trace Input End-to-End:**
+   - Map every application field, uploaded filename, HTTP header, and stored database record that can eventually reach a process call—including across queues, webhooks, or intermediate microservices that transform or rename the value before execution.
+
+2. **Test Expected and Edge-Case Arguments:**
+   - **Spaces in Filenames:** Confirm that an ordinary filename containing spaces (e.g., `site photo 01.png`) arrives at the executable as **one single argument** rather than being split into three words.
+   - **Option Rejection:** Confirm that unsupported flags or option-like strings (e.g., `--version`, `-o /tmp/x`) and traversal paths are rejected before process invocation.
+
+3. **Exercise Failure Handling:**
+   - Deliberately simulate a **worker timeout** and a **non-zero exit code**.
+   - Verify that temporary files and worker resources are cleaned up, the job is not marked complete, logs capture the diagnostic event safely, and the caller receives the documented error response.
+
+
+* * *
+
+# Week 10: Ethical Hacking and the Penetration-Test Process
+
+## What a Penetration Test Is
+
+- **Core Definition:** A **penetration test** is a **commissioned, authorised security assessment** designed to identify weaknesses in a target environment and produce **credible, reproducible evidence that supports remediation**.
+- **Three Non-Negotiable Foundations:**
+  1. **Written Authorisation:** Legal and organisational permission granted by the legitimate system owner before any active testing begins.
+  2. **Agreed Boundaries (Scope & Rules of Engagement):** Clear definitions of what may be tested, when, how, and when testing must stop immediately.
+  3. **Actionable Evidence for Remediation:** The ultimate measure of a penetration test is not merely discovering bugs, but giving system owners the clear evidence, context, and guidance needed to fix vulnerabilities and verify the fixes.
+
+- **Vulnerability Scanning vs Penetration Testing:**
+  - An automated **vulnerability scanner** flags potential weaknesses quickly across large asset lists, but produces false positives and misses chained business-logic flaws.
+  - A **penetration test** treats scanner alerts only as **leads**, manually verifying exploitability, chaining findings in context, assessing real impact, and minimising operational risk.
+
+```
++-------------------------------------------------------------------+
+|               THE PENETRATION-TEST LIFECYCLE                      |
++-------------------------------------------------------------------+
+|  1. Pre-Engagement (Rules of Engagement)                          |
+|     Written authorisation -> Scope & stop conditions ->           |
+|     Evidence handling plan                                        |
+|                              |                                    |
+|                              v                                    |
+|  2. Execution & Evidence Collection                               |
+|     Work to objectives -> Dated logs -> Separate observations     |
+|     from conclusions -> Limit exposure / honour stop conditions   |
+|                              |                                    |
+|                              v                                    |
+|  3. Reporting, Remediation & Retesting                            |
+|     Actionable findings -> Context-based prioritisation ->        |
+|     Agree owners & dates -> Scoped retest -> Close the loop       |
++-------------------------------------------------------------------+
+```
+
+* * *
+
+## Agreeing the Rules Before the Assessment (Pre-Engagement)
+
+Before sending a single probe or running any tool, the testing team and commissioning organisation must agree and document the **Rules of Engagement (RoE)**:
+
+### Recording Written Authorisation
+
+- **Identify the System Owner:** Confirm that the signatory holds genuine legal and operational authority over the target infrastructure (including confirming third-party cloud or hosting provider testing policies where applicable).
+- **Document Approved Objectives:** State clearly *what* questions the assessment is commissioned to answer (e.g., testing customer portal authorisation controls, external perimeter exposure, or internal lateral movement).
+- **Name Authorised Personnel:** List the specific named individuals (and approved source IP ranges/accounts) permitted to carry out the assessment so the SOC and legal team can distinguish authorised testers from real attackers.
+
+### Defining Scope and Stop Conditions
+
+- **Exact Scope Boundaries:**
+  - **In-Scope Assets:** Specific domains, IP ranges, applications, APIs, test accounts, and environments (staging vs production).
+  - **Explicit Exclusions:** Assets and techniques strictly off-limits (e.g., third-party payment processors, shared multi-tenant hosts, Denial-of-Service stress tests, or social engineering unless explicitly commissioned).
+  - **Testing Window and Permitted Methods:** Approved dates, hours of day (e.g., maintenance windows vs business hours), and permitted testing techniques.
+  - **Emergency Contacts and Governance:** Direct technical and management escalation contacts, **who has authority to pause or halt the assessment**, and the formal approval workflow required before any scope change.
+- **Stop Conditions:** Pre-agreed triggers that require testers to halt activity immediately and escalate—for example:
+  - Unintended service degradation, crashes, or account lockouts on live systems
+  - Discovery of an **active real-world criminal intrusion** or pre-existing backdoor
+  - Unexpected exposure of highly sensitive live production PII, medical records, or payment credentials
+
+### Planning Evidence Handling Upfront
+
+- Define the full lifecycle of assessment evidence **before** any sensitive information is encountered:
+  - **Collection:** What screenshots, HTTP traces, or metadata are permitted to be captured.
+  - **Access Control:** Restricting evidence repositories strictly to named engagement personnel.
+  - **Secure Transfer:** Encrypting reports and proof artefacts in transit and at rest (never emailing unencrypted credentials or sensitive extracts).
+  - **Retention and Secure Deletion:** Agreed retention window after engagement sign-off and verified cryptographic/secure deletion once no longer required.
+
+| Pre-Engagement Element | Key Questions Answered Before Testing Starts |
+| :--- | :--- |
+| **Written Authorisation** | Who owns the systems? What are the objectives? Which named testers are permitted? |
+| **Scope & Exclusions** | Which exact assets, accounts, methods, and hours are in scope—and what is excluded? |
+| **Stop Conditions** | What triggers an immediate pause? Who can halt testing? How are scope changes approved? |
+| **Evidence Handling** | How is evidence collected, protected, transferred, retained, and securely deleted? |
+
+* * *
+
+## Collecting and Evaluating Evidence
+
+During active testing, disciplined record-keeping ensures findings are **reproducible, fair, and safe**:
+
+### Working Against Agreed Objectives with Dated Records
+
+- Keep a **dated, chronological operational log** recording:
+  - The exact target system, URL/endpoint, and test account used
+  - The date and UTC timestamp of each check (critical for correlating tester actions with blue-team/SOC logs)
+  - The exact observation, request/response, and verification steps supporting each finding
+
+### Distinguishing Observations from Conclusions
+
+- **A Scanner Alert Is Only a Lead:** Never paste raw automated scanner output into a report as a confirmed vulnerability.
+- **Document Certainty and Limits Honestly:** Clearly separate:
+  1. **Direct Observations:** Raw facts observed (e.g., HTTP `200 OK` returned another test user's invoice JSON).
+  2. **Confirmed Conclusions:** What the team actually verified through controlled checks.
+  3. **Remaining Uncertainties and Limits:** What could *not* be tested (due to time, scope exclusions, or stop conditions) and how those limits affect confidence in the finding.
+
+### Limiting Exposure and Respecting Stop Conditions
+
+- **Minimum Necessary Proof of Impact:** Capture only enough evidence to prove the vulnerability and demonstrate realistic impact while **minimising collection of personal or confidential data**.
+  - *Example:* If an SQL injection or broken access control bug exposes a customer table, demonstrate impact by retrieving a single test account's row or a count/schema metadata check rather than downloading thousands of real customer records.
+- **Prompt Escalation:** If a critical exposure, service outage, or stop condition is reached, pause testing on that path and notify the designated emergency contact immediately rather than waiting for the final report.
+
+* * *
+
+## Reporting, Remediation, and Retesting
+
+A penetration test delivers value only when findings are clearly communicated, prioritised realistically, fixed at the root cause, and re-verified.
+
+### Writing Findings That System Owners Can Act On
+
+Every finding in a penetration-test report should provide a clear, self-contained structure so engineering teams can reproduce and resolve the issue without guesswork:
+
+| Finding Section | What It Must Clearly State |
+| :--- | :--- |
+| **Affected Asset** | Exact application, service, endpoint, host, or component affected |
+| **Observed Condition** | Clear description of the weakness and step-by-step reproduction details |
+| **Supporting Evidence** | Dated, minimised proof (redacted requests/responses, log excerpts, screenshots) |
+| **Likely Impact** | Realistic technical and business consequences (confidentiality, integrity, availability) |
+| **Recommended Fix** | Concrete, root-cause remediation guidance (and interim mitigation if needed) |
+
+### Prioritising in Context
+
+- **Avoid Blind Generic Severity Ratings:** A vulnerability's real priority depends on organisational context—not just a textbook score in isolation.
+- **Key Context Factors for Prioritisation:**
+  - **Asset Importance:** Is this a core clinical/financial system or an isolated internal demo server?
+  - **Reachability / Exposure:** Can an unauthenticated internet user reach it, or does it require an already-compromised internal admin account?
+  - **Access and Data at Risk:** How much privilege, blast radius, or sensitive personal data is exposed?
+  - **Assumptions and Uncertainties:** Explicitly record any assumptions made when estimating likelihood or impact so owners can adjust priority if internal compensating controls exist.
+
+### Closing the Loop: Remediation and Retesting
+
+- **Assign Ownership and Deadlines:** Agree specific **remediation owners** and realistic **target dates** for each finding during report walkthroughs.
+- **Scoped Retesting:** Once developers deploy fixes, conduct a targeted **retest** within scope to verify that the underlying vulnerability is genuinely eliminated (and that the fix did not break functionality or leave bypasses open).
+- **Formal Closure Record:** Update the tracking register to document clearly which issues are **resolved**, **partially mitigated**, or **still require work / formal risk acceptance**.
+
+* * *
+
+# Week 11: Malware Artefacts and Indicators of Compromise
+
+## Malware Artefacts vs Indicators of Compromise (IoCs)
+
+- **Malware Artefact:** A concrete physical or digital **trace** left behind by malicious software—on disk, in memory, in OS configuration, or in network records—that an analyst can preserve and examine.
+- **Indicator of Compromise (IoC):** A specific trace, artefact value, or observable pattern derived from analysis that defenders use to **search telemetry and detect suspected compromise** across hosts and networks.
+- **Core Analytical Principle:** An indicator's value depends entirely on **context and corroboration**. Treating a single isolated artefact (such as an unusual filename or a single IP address) as definitive proof of compromise leads to false positives, missed activity, and poor incident decisions.
+
+* * *
+
+## Recognising Common Sources of Indicators
+
+Defenders collect and correlate indicators across three primary observational domains:
+
+### Files and Hashes
+
+- **Cryptographic Hashes (`SHA-256`):** Identify a **known file exactly** down to the single bit.
+  - *Strength:* Virtually zero false positives when matching an exact confirmed malicious binary.
+  - *Limitation:* Extremely brittle—changing a single byte, recompiling, or repacking the malware produces a completely different hash.
+- **Supporting File Context:** Always collect **file paths**, **filenames**, file sizes, timestamps, and **digital signature / signed-publisher information** alongside hashes. A legitimately signed vendor binary in `C:\Program Files\` tells a very different story from an unsigned executable masquerading with a system-like name inside `C:\Users\Public\` or `%TEMP%`.
+
+### Host Activity (Execution and Persistence)
+
+- Host telemetry reveals **how malicious code executed** and **how it arranged to survive reboots**:
+  - **Process Creation:** Parent-child process trees (e.g., `WINWORD.EXE` spawning `powershell.exe` or `cmd.exe`), executable paths, and full command-line arguments.
+  - **Service Configuration:** Newly installed or modified Windows services running under `SYSTEM` or privileged accounts.
+  - **Scheduled Tasks:** Newly registered scheduled tasks configured to launch scripts or binaries periodically or at logon.
+  - **Always Record Attribution Fields:** Every host observation must capture the **host name**, **user account**, and **UTC timestamp** so events can be correlated across machines.
+
+### Network Activity
+
+- **DNS Lookups and Connection Logs:** Show *when* a specific host resolved a domain name or established outbound connections to an IP address, port, or external infrastructure (revealing staging downloads, Command-and-Control beaconing, or data exfiltration).
+- **Important Caveat (Shared Infrastructure):** Cloud hosting platforms, CDNs, reverse proxies, and routine software update services host thousands of unrelated legitimate services behind the same IP addresses and domain patterns. A network sighting alone must be corroborated with host process telemetry.
+
+| Indicator Source | Concrete Examples | Key Strengths | Key Limitations / Caveats |
+| :--- | :--- | :--- | :--- |
+| **Files & Hashes** | `SHA-256` hash, file path, filename, Authenticode publisher signature | Exact identification of known binaries; clear provenance checks | Single-byte change or packing breaks exact hash matches |
+| **Host Activity** | Process creation (`4688`/Sysmon), Windows services, scheduled tasks | Shows execution chain and persistence; harder for attackers to hide | Legitimate admin tools and updaters also create tasks and services |
+| **Network Activity** | DNS query logs, firewall/proxy connection logs, destination IPs/domains | Reveals C2 communication, lateral movement, and exfiltration | Shared cloud/CDN infrastructure and routine updates create noise |
+
+### Indicator Durability (Why Behaviour Outlasts Static Values)
+
+- **Volatile / Trivial-to-Change Indicators:** Individual **file hashes**, **IP addresses**, and **domain names** are cheap for attackers to rotate between campaigns (and expire quickly as cloud infrastructure is reassigned).
+- **Durable Indicators:** **Host artefacts** (persistence patterns, unusual parent-child process chains, specific tool arguments, distinctive code/memory patterns) are significantly more expensive for attackers to rewrite and remain valuable longer when properly documented.
+
+* * *
+
+## Correlating Traces Before Deciding
+
+### Building a Correlated Timeline
+
+- **Sequence Beats Isolated Sightings:** An unfamiliar unsigned executable written to disk, followed seconds later by a suspicious child process creation and an outbound DNS lookup and connection to a newly registered domain, forms a compelling **correlated timeline**—far stronger than any single filename or IP address in isolation.
+- Align all host, file-system, and network records onto a **single normalised UTC clock** (applying the timeline discipline from Week 4).
+
+### Recording Provenance and Confidence
+
+Every indicator entered into an investigation or detection library should carry structured metadata:
+
+- **Source / Provenance:** Where did the indicator originate (internal incident forensic image, sandbox execution, external threat intelligence feed)?
+- **Collection Time:** When was the artefact observed and collected?
+- **Available Context:** What role did the indicator play (initial dropper, C2 server, persistence task, staging directory)?
+- **Confidence Rationale:** Explicit reasoning explaining *why* the indicator is rated **High**, **Medium**, or **Low** confidence so downstream analysts know how strongly to weight a match.
+
+### Considering Legitimate Explanations (Avoiding Confirmation Bias)
+
+- Before concluding a host is compromised, actively test **benign hypotheses**:
+  - Could an unusual scheduled task or script path belong to an approved IT management agent, backup client, or third-party updater?
+  - Compare the observation against **known software baselines**, digital signatures, change-management tickets, and surrounding host/network telemetry.
+
+* * *
+
+## Turning Findings into a Detection Workflow
+
+Finding an artefact on one machine is only the starting point; defenders operationalise findings through a repeatable three-step workflow:
+
+1. **Search Available Telemetry (Retrospective Scope Check):**
+   - Sweep SIEM, EDR, DNS, proxy, and endpoint logs for related sightings across **relevant hosts and historical date ranges**.
+   - **Account for Visibility Gaps:** Explicitly note which hosts lack telemetry agents, which log sources were missing, and **log retention limits** (e.g., if DNS logs only retain 14 days, finding zero hits from 30 days ago does *not* prove no earlier activity occurred).
+
+2. **Validate Alerts in Context (Structured Triage):**
+   - When a search or alert matches an indicator, inspect surrounding process, user, file, and network events around the same timestamp.
+   - Document clearly whether the sighting **warrants incident escalation** or has a **verified benign explanation**.
+
+3. **Maintain Indicators Over Time (IoC Lifecycle):**
+   - Retain high-value indicators together with their provenance, context, and expiration/review dates.
+   - **Reassess and Retire Stale Indicators:** Periodically review and prune ageing IP addresses and domains as cloud providers, CDNs, and ISPs reassign addresses—preventing stale IoCs from generating false-positive alert fatigue.
+
+* * *
+
+# Week 12: Writing YARA Rules
+
+## What YARA Is and How Defenders Use It
+
+- **Core Definition:** **YARA** (*Yet Another Recursive Acronym*) is a pattern-matching tool and rule specification language used by malware analysts and incident responders to scan **files on disk** or **live process memory**.
+- **Rule as Executable Reasoning:** A YARA rule expresses **what observable evidence a defender wants to look for** (strings, byte sequences, structural properties) and **how those observations must combine** (the boolean `condition`) to trigger a match.
+- **Why YARA Bridges Static Hashing and Behavioural Analysis:** Whereas a `SHA-256` hash matches only one exact binary, a well-crafted YARA rule matches **shared code fragments, distinctive strings, and structural traits across an entire malware family or variant lineage**.
+
+* * *
+
+## Anatomy of a YARA Rule
+
+Every YARA rule consists of a rule identifier and up to three sections: **`meta`**, **`strings`**, and **`condition`**.
+
+```
+rule Suspicious_Loader_Example {
+    meta:
+        description = "Detects observed config markers for ExampleLoader family"
+        author      = "SOC Detection Team"
+        date        = "2026-12-08"
+        reference   = "Case-2026-041 / SHA256: <observed_sample_hash>"
+        limitations = "Static strings hidden if sample is packed on disk"
+
+    strings:
+        // Distinctive ASCII / wide strings observed in the sample
+        $mutex   = "Global\\ExLoader_Sync_94A1" ascii wide
+        $uri_1   = "/api/v2/checkin?hb=" ascii nocase
+        $uri_2   = "/api/v2/task/fetch" ascii nocase
+
+        // Specific hex byte sequence with wildcard (??) and jump [2-4]
+        $code_op = { 55 8B EC 83 EC ?? 68 [2-4] E8 ?? ?? ?? ?? }
+
+    condition:
+        // Mandatory structural checks: Windows PE header ("MZ") and size cap
+        uint16(0) == 0x5A4D and
+        filesize < 2MB and
+        // Combine mandatory core marker with grouped alternatives
+        ($mutex or $code_op) and
+        any of ($uri_*)
+}
+```
+
+### Core YARA Building Blocks
+
+| Section / Construct | Purpose | Common Modifiers & Operators |
+| :--- | :--- | :--- |
+| **`meta`** | Non-evaluated documentation recording purpose, owner, provenance, revision date, and known limitations | Key-value metadata strings, integers, and booleans |
+| **`strings`** | Defines the text strings, hex byte patterns, or regular expressions to search for | `ascii`, `wide` (UTF-16LE), `nocase`, `fullword`, `xor`, hex wildcards (`??`), jumps (`[2-4]`), regex `/.../` |
+| **`condition`** | Boolean expression specifying **how** strings and structural checks must combine for the rule to fire | `and`, `or`, `not`, `all of them`, `2 of ($s*)`, `any of ($uri_*)`, `filesize`, `uint16(0)` (magic bytes), `at 0` |
+
+* * *
+
+## Building a Rule from Observed Features
+
+### Giving the Rule a Clear Purpose (`meta`)
+
+- Before writing patterns, state precisely **which malware family, tool, or suspicious characteristic** the rule is intended to identify.
+- Record **provenance** (which analysed samples or case motivated the rule), **author/owner**, and **revision date** inside the `meta` section so future analysts understand why the rule exists.
+
+### Selecting Several Meaningful, Distinctive Features (`strings`)
+
+- **Combine Strong, Independent Signals:** Build rules around features that genuinely distinguish the target sample:
+  - Distinctive strings (custom mutex names, unique C2 URI paths, hardcoded configuration keys, custom debug/error messages)
+  - Specific hexadecimal **byte patterns / opcode sequences** (using wildcards `??` only where register or address offsets vary across builds)
+  - **File structure constraints** (magic bytes such as `uint16(0) == 0x5A4D` for Windows PE files or `uint32(0) == 0x464C457F` for ELF binaries, expected `filesize` ranges, or section/header boundaries)
+- **Avoid Weak Standalone Features:** Common compiler runtime messages (e.g., `"This program cannot be run in DOS mode"`), generic library error strings, standard Windows API names alone (`CreateFileA`, `LoadLibraryA`), and bare file headers (`MZ`, `%PDF-`) appear in millions of legitimate files and are weak evidence by themselves.
+
+### Making the Condition Explicit (`condition`)
+
+- **Separate Mandatory Features from Alternatives:**
+  - Decide explicitly which features are **mandatory** (e.g., file format magic bytes + bounded size + core structural or code trait).
+  - Decide which features can be satisfied by a **group of alternatives** (e.g., `2 of ($cfg_*)` or `any of ($uri_*)`) so minor variant changes do not break detection.
+- **Readable Reasoning:** The `condition` block should read clearly as the analyst's logical argument for *why* this combination of observations indicates the target family.
+
+* * *
+
+## Testing Against Positive and Negative Samples
+
+A YARA rule is **never production-ready** until it has been systematically validated against both positive and negative test corpora:
+
+1. **Test Against Known Positives (Sensitivity / Recall):**
+   - Run the rule against the **original sample(s)** that motivated it as well as **representative variants** from the same family.
+   - Record explicitly which variants match and which do not.
+
+2. **Test Against Clean and Similar Files (False-Positive Checking):**
+   - Run the rule against a broad corpus of **benign files**, paying special attention to **clean files that share the same file format, compiler, or third-party libraries** as the target malware (e.g., legitimate Go/Rust/.NET binaries or standard system DLLs).
+   - Investigate and resolve every unexpected match before deploying the rule into live scanning or alerting pipelines.
+
+3. **Track Misses, False Positives, and Known Limitations:**
+   - Document known blind spots honestly—for example, a **packed, obfuscated, or encrypted sample** on disk will hide the plaintext strings and unpacked code sequences a static rule expects (requiring memory scanning after runtime unpacking or complementary behavioural detections).
+   - **Re-run the full positive and negative test suite every time the rule is edited** to prevent regressions.
+
+| Test Set | Purpose of Check | What to Record |
+| :--- | :--- | :--- |
+| **Motivating Sample & Family Variants** | Verify **True Positives** across known family members | Exact samples matched and any missed variants |
+| **Benign / Clean File Corpus** | Catch **False Positives** on ordinary OS and app files | Any clean matches and rule refinements made |
+| **Similar Clean Files** (same compiler/libraries/format) | Stress-test whether chosen features are truly distinctive | Shared library strings removed or narrowed |
+| **Packed / Obfuscated Variants** | Identify static-visibility **False Negatives (Gaps)** | Documented limitations (e.g., requires memory scan) |
+
+* * *
+
+## Triaging Results and Maintaining the Rule
+
+### Treating a Match as Evidence for Investigation
+
+- **A YARA Match Is Not an Automatic Verdict:** Just like an antivirus alert or an IoC hit, a YARA match is an **investigative lead**, not standalone proof of malicious intent.
+- Before quarantining critical systems or declaring an incident, review:
+  - The matched file's **origin and filesystem path**
+  - **Digital signing and publisher information**
+  - **Surrounding host and network activity** (process creation, persistence, outbound connections)
+
+### Measuring Practical Performance
+
+- **Operational Efficiency Matters:** A rule that looks accurate on 10 test files can still cripple endpoint or gateway scanning at enterprise scale.
+- **Key Performance Checks:**
+  - Measure **how broadly the condition matches** across representative production data (avoiding noisy rules that overwhelm analysts).
+  - Measure **scan duration and CPU/memory cost** on representative datasets.
+  - **Performance Best Practices:** Place cheap short-circuit checks first in `condition` (such as `filesize < 5MB` and magic-byte header checks `uint16(0) == 0x5A4D`), avoid very short strings ($2\text{--}3$ bytes) that trigger excessive atom-matching callbacks, and avoid unbounded or backtracking-heavy regular expressions.
+
+### Keeping a Record of Changes (Rule Governance)
+
+- Manage YARA rules with the same engineering rigour as production source code:
+  - Store rules under **version control (Git)** with an assigned **owner** and clear **revision history**.
+  - Maintain documented **test expectations** (which hashes/fixtures must match and must not match) and **known limitations**.
+  - Ensure any future reviewer can **reproduce the original validation assessment**, understand every condition clause, and safely update or retire the rule as threats evolve.
