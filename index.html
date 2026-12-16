@@ -851,6 +851,14 @@
                 desc: "Compiled Lecture Notes",
                 color: "#D0E1F9",
                 path: "Advanced Database Technology/Compiled Notes.pdf"
+            },
+            {
+                id: "cloud",
+                title: "Cloud Native Computing",
+                icon: "cloud",
+                desc: "Compiled Lecture Notes",
+                color: "#F4E8B8",
+                path: "Cloud Native Computing/Compiled Notes.pdf"
             }
         ]
 
@@ -887,7 +895,7 @@
         const measureCanvas = document.createElement("canvas")
         const measureCtx = measureCanvas.getContext("2d")
 
-        const CACHE_NAME = "notes-reader-v14"
+        const CACHE_NAME = "notes-reader-v15"
         if (window.pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
             pdfjsLib.GlobalWorkerOptions.workerSrc =
                 "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"

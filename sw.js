@@ -1,4 +1,4 @@
-const CACHE = "notes-reader-v14"
+const CACHE = "notes-reader-v15"
 
 const SHELL = [
   "./",
@@ -17,7 +17,8 @@ const PDFS = [
   "./Statistical Computing/Compiled Notes.pdf",
   "./Statistical Computing/Lab Notes.pdf",
   "./Cybersecurity and Secure Programming/Compiled Notes.pdf",
-  "./Advanced Database Technology/Compiled Notes.pdf"
+  "./Advanced Database Technology/Compiled Notes.pdf",
+  "./Cloud Native Computing/Compiled Notes.pdf"
 ]
 
 function getCanonicalUrl(requestUrl) {
