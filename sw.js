@@ -1,4 +1,4 @@
-const CACHE = "notes-reader-v15"
+const CACHE = "notes-reader-v16"
 
 const SHELL = [
   "./",

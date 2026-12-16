@@ -57,29 +57,122 @@
         }
 
         .bookGrid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
             gap: 16px;
             max-width: 720px;
             margin: 0 auto;
         }
 
-        .bookCard {
+        .bookCard,
+        .bookCardSplit {
+            flex: 0 1 calc(50% - 8px);
+            min-width: 260px;
+            box-sizing: border-box;
             border-radius: 14px;
-            padding: 22px;
-            cursor: pointer;
-            transition: transform 0.15s ease, box-shadow 0.15s ease;
             position: relative;
             overflow: hidden;
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
         }
 
-        .bookCard:hover {
+        .bookCard {
+            padding: 22px;
+            cursor: pointer;
+        }
+
+        .bookCard:hover,
+        .bookCardSplit:hover {
             transform: translateY(-3px);
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
         }
 
         .bookCard:active {
             transform: scale(0.97);
+        }
+
+        .bookCardSplit {
+            display: flex;
+            padding: 0;
+        }
+
+        .bookHalf {
+            flex: 1;
+            min-width: 0;
+            padding: 22px 16px;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            transition: filter 0.15s ease;
+        }
+
+        .bookHalf:first-child {
+            border-right: 1px solid rgba(0, 0, 0, 0.08);
+        }
+
+        .bookHalf:hover {
+            filter: brightness(0.96);
+        }
+
+        .bookHalf:active {
+            filter: brightness(0.92);
+        }
+
+        .bookHalfTop {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 6px;
+            margin-bottom: 12px;
+        }
+
+        .bookHalfTop .bookIcon {
+            width: 40px;
+            height: 40px;
+            margin-bottom: 0;
+            flex-shrink: 0;
+        }
+
+        .bookHalfTop .bookBadge {
+            position: static;
+            white-space: nowrap;
+            font-size: 10px;
+            padding: 3px 8px;
+            margin-top: -10px;
+            margin-right: -4px;
+        }
+
+        .bookHalf .bookTitle {
+            font-size: 16px;
+        }
+
+        .bookHalf .bookDesc {
+            font-size: 12px;
+            margin-bottom: 12px;
+        }
+
+        @media (max-width: 400px) {
+            .bookHalf {
+                padding: 22px 12px;
+            }
+
+            .bookHalf .bookTitle {
+                font-size: 14.5px;
+            }
+
+            .bookHalfTop .bookBadge {
+                font-size: 9px;
+                padding: 3px 6px;
+                margin-right: 0;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .bookCard,
+            .bookCardSplit {
+                flex: 1 1 100%;
+                min-width: 0;
+            }
         }
 
         .bookIcon {
@@ -514,7 +607,8 @@
             color: #444;
         }
 
-        .dark .bookCard {
+        .dark .bookCard,
+        .dark .bookCardSplit {
             filter: brightness(0.85);
         }
 
@@ -821,20 +915,25 @@
                 path: "Text and Sequence Analytics/Compiled Notes.pdf"
             },
             {
-                id: "stats",
-                title: "Statistical Computing",
-                icon: "bar_chart",
-                desc: "Compiled Lecture Notes",
-                color: "#F7D9D9",
-                path: "Statistical Computing/Compiled Notes.pdf"
-            },
-            {
-                id: "statslab",
-                title: "Stats Lab Notes",
-                icon: "search",
-                desc: "R Focused Lab Notes",
-                color: "#FAE9DA",
-                path: "Statistical Computing/Lab Notes.pdf"
+                id: "stats-group",
+                split: [
+                    {
+                        id: "stats",
+                        title: "Stats Lectures",
+                        icon: "bar_chart",
+                        desc: "Compiled Lecture Notes",
+                        color: "#F7D9D9",
+                        path: "Statistical Computing/Compiled Notes.pdf"
+                    },
+                    {
+                        id: "statslab",
+                        title: "Stats Lab Notes",
+                        icon: "search",
+                        desc: "R Focused Lab Notes",
+                        color: "#FAE9DA",
+                        path: "Statistical Computing/Lab Notes.pdf"
+                    }
+                ]
             },
             {
                 id: "cyber",
@@ -895,7 +994,7 @@
         const measureCanvas = document.createElement("canvas")
         const measureCtx = measureCanvas.getContext("2d")
 
-        const CACHE_NAME = "notes-reader-v15"
+        const CACHE_NAME = "notes-reader-v16"
         if (window.pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
             pdfjsLib.GlobalWorkerOptions.workerSrc =
                 "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"
@@ -929,10 +1028,14 @@
             return fetch(canonicalUrl)
         }
 
+        function getAllBooks() {
+            return BOOKS.flatMap(item => item.split ? item.split : [item])
+        }
+
         async function syncAllBooksForOffline() {
             if (!navigator.onLine) return
             await Promise.allSettled(
-                BOOKS.map(book => fetchAndCacheAsset(book.path))
+                getAllBooks().map(book => fetchAndCacheAsset(book.path))
             )
         }
 
@@ -956,19 +1059,44 @@
             const grid = document.getElementById("bookGrid")
             grid.innerHTML = ""
 
-            BOOKS.forEach(book => {
-                const badge = badgeMap[book.path]
+            BOOKS.forEach(item => {
+                if (item.split) {
+                    const card = document.createElement("div")
+                    card.className = "bookCardSplit"
+
+                    item.split.forEach(book => {
+                        const badge = badgeMap[book.path]
+                        const half = document.createElement("div")
+                        half.className = "bookHalf"
+                        half.style.background = book.color
+                        half.innerHTML =
+                            '<div class="bookHalfTop">' +
+                            '<div class="bookIcon"><span class="material-symbols-rounded">' + book.icon + '</span></div>' +
+                            (badge ? '<span class="bookBadge">' + badge + '</span>' : '') +
+                            '</div>' +
+                            '<div class="bookTitle">' + book.title + '</div>' +
+                            '<div class="bookDesc">' + book.desc + '</div>'
+
+                        half.addEventListener("click", () => openBook(book))
+                        card.appendChild(half)
+                    })
+
+                    grid.appendChild(card)
+                    return
+                }
+
+                const badge = badgeMap[item.path]
                 const card = document.createElement("div")
                 card.className = "bookCard"
-                card.style.background = book.color
+                card.style.background = item.color
 
                 card.innerHTML =
-                    '<div class="bookIcon"><span class="material-symbols-rounded">' + book.icon + '</span></div>' +
-                    '<div class="bookTitle">' + book.title + '</div>' +
-                    '<div class="bookDesc">' + book.desc + '</div>' +
+                    '<div class="bookIcon"><span class="material-symbols-rounded">' + item.icon + '</span></div>' +
+                    '<div class="bookTitle">' + item.title + '</div>' +
+                    '<div class="bookDesc">' + item.desc + '</div>' +
                     (badge ? '<span class="bookBadge">' + badge + '</span>' : '')
 
-                card.addEventListener("click", () => openBook(book))
+                card.addEventListener("click", () => openBook(item))
                 grid.appendChild(card)
             })
         }
