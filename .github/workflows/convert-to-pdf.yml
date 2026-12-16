@@ -26,6 +26,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pandoc texlive-xetex texlive-fonts-recommended texlive-latex-extra
 
+      - name: Install Mermaid CLI
+        run: |
+          if command -v google-chrome >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
+            PUPPETEER_SKIP_DOWNLOAD=true npm install -g @mermaid-js/mermaid-cli
+          else
+            npm install -g @mermaid-js/mermaid-cli
+          fi
+
       - name: Run Python Converter
         run: python3 .github/scripts/convert_notes.py
 

@@ -14,20 +14,34 @@ Modern computing evolved across five major eras, defined by **how computing reso
 
 ### Physical Servers vs Virtual Servers
 
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    subgraph Before["BEFORE: Physical Servers"]
+        direction TB
+        subgraph S1["Server 1"]
+            A1["App 1"] --> OS1["OS"] --> HW1["Hardware"]
+        end
+        subgraph S2["Server 2"]
+            A2["App 2"] --> OS2["OS"] --> HW2["Hardware"]
+        end
+    end
+
+    subgraph After["AFTER: Virtual Servers"]
+        direction TB
+        VA1["App 1 / Guest OS"] --> HYP["Hypervisor (VMware / KVM)"]
+        VA2["App 2 / Guest OS"] --> HYP
+        HYP --> HW["Shared Physical Server"]
+    end
+
+    Before ==>|"Virtualisation"| After
 ```
-BEFORE: Physical Servers (1 App / Server)     AFTER: Virtual Servers (Hypervisor)
-+-------------------+  +-------------------+  +-----------------------------------+
-|       App 1       |  |       App 2       |  |    [ App 1 ]       [ App 2 ]      |
-|  Operating System |  |  Operating System |  |   [Virtual OS]    [Virtual OS]    |
-|  Physical Server  |  |  Physical Server  |  +-----------------------------------+
-+-------------------+  +-------------------+  |       Hypervisor (e.g. VMware)    |
-Problems:                                     +-----------------------------------+
-- Wasted CPU/RAM capacity                     |     One Powerful Physical Server  |
-- Expensive dedicated hardware                |       (CPU, RAM, Storage)         |
-- Hard to manage and scale                    +-----------------------------------+
-                                              Benefits: Higher efficiency, lower
-                                              cost, easier management
-```
+
+- **Physical Server Problems:** Wasted CPU/RAM capacity, expensive dedicated hardware, and harder management/scaling.
+- **Virtual Server Benefits:** Higher hardware utilisation, lower costs, and simpler lifecycle management.
 
 ### Emergence of Cloud Computing (Mid-2000s)
 
@@ -136,12 +150,13 @@ Different cloud service models shift increasing amounts of operational managemen
 
 Modern hyperscale cloud providers build clusters from thousands of commodity machines arranged in a three-tier physical hierarchy:
 
-```
-Individual Server        Local Rack (40-80 Servers)      Cluster (30+ Racks)
-+-----------------+      +------------------------+      +-----------------------+
-| CPUs + L1/L2 $  | ---> | 40-80 Commodity Nodes  | ---> | 30+ Racks linked by   |
-| DRAM & Disks    |      | + Top-of-Rack Switch   |      | Cluster Switch        |
-+-----------------+      +------------------------+      +-----------------------+
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    S["1. Server (CPUs, DRAM, Disks)"] --> R["2. Rack (40-80 Nodes + Switch)"] --> C["3. Cluster (30+ Racks + Switch)"]
 ```
 
 | Scale Level | Aggregate DRAM Capacity & Access | Aggregate Disk Capacity & Access |
@@ -284,20 +299,18 @@ Configuration sources follow a clear **precedence hierarchy (highest to lowest)*
 
 ### Centralised Configuration Architecture
 
-```
-   +-----------------------+
-   | Version Control (Git) | <--- Administrators commit & PR config changes
-   +-----------+-----------+
-               | Configuration Files
-               v
-   +-----------------------+
-   |  Configuration Server | (REST API, encryption, versioning, audit)
-   +-----------+-----------+
-               | HTTP / REST API
-    +----------+----------+----------+
-    v          v          v          v
- [App 1]    [App 2]    [App 3]    [App 4]
- (Fetch at startup and/or refresh dynamically)
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart TD
+    Admin["Administrators (Git PRs)"] --> Git["Git Config Repository"]
+    Git -->|"Config Files"| CS["Configuration Server (REST API)"]
+    CS -->|"HTTP / REST"| App1["App 1"]
+    CS -->|"HTTP / REST"| App2["App 2"]
+    CS -->|"HTTP / REST"| App3["App 3"]
+    CS -->|"HTTP / REST"| App4["App 4"]
 ```
 
 - **Why Centralise?** Enables consistency at scale across dozens/hundreds of services, full Git auditability (history, rollback, branching, pull-request reviews), centralised secrets encryption, and updates without rebuilding services.
@@ -469,11 +482,13 @@ Virtualisation inserts an abstraction layer between physical hardware and worklo
 
 ### Docker Client-Server Architecture and Execution Chain
 
-```
-Docker CLI  --->  dockerd  --->  containerd  --->  runc  --->  Container Process
-  (User)       (REST API,       (Lifecycle &      (OCI Low-    (Isolated Linux
-                Images,          Image Pulls,      Level        Namespaces &
-                Nets/Vols)       Supervises runc)  Runtime)     cgroups)
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    CLI["Docker CLI"] --> D["dockerd (Daemon API)"] --> CD["containerd (Lifecycle)"] --> RC["runc (OCI Runtime)"] --> P["Container Process"]
 ```
 
 - **`dockerd` (Docker Daemon):** REST API server handling CLI commands, image builds/pushes, networks, volumes, and Docker Compose/Swarm; delegates container execution to `containerd`.
@@ -484,23 +499,27 @@ Docker CLI  --->  dockerd  --->  containerd  --->  runc  --->  Container Process
 
 Every `Dockerfile` instruction adds a cached, **read-only layer** stacked on top of the previous layer; launching a container adds one thin **writable container layer** on top.
 
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    subgraph RO["Read-Only Cached Image Layers"]
+        L1["L1: Base Image"] --> L2["L2: WORKDIR"] --> L3["L3: package.json"] --> L4["L4: npm install"] --> L5["L5: COPY App"] --> L6["L6: EXPOSE/CMD"]
+    end
+    L6 -->|"docker run"| RW["Writable Layer (Ephemeral)"]
 ```
-+----------------------------------------------+
-|  Writable Container Layer (ephemeral)        | <-- Created at docker run
-+----------------------------------------------+
-|  Layer 6: EXPOSE 3000 / CMD (metadata only)  |
-+----------------------------------------------+
-|  Layer 5: COPY . .  (Application Code)       | <-- Changes most frequently
-+----------------------------------------------+
-|  Layer 4: RUN npm install (~50 MB)           | <-- Cached unless package.json changes!
-+----------------------------------------------+
-|  Layer 3: COPY package*.json ./ (few KB)     |
-+----------------------------------------------+
-|  Layer 2: WORKDIR /app                       |
-+----------------------------------------------+
-|  Layer 1: FROM node:18-alpine (~40 MB base)  |
-+----------------------------------------------+
-```
+
+| Layer | Dockerfile Instruction | Typical Size | Caching & Rebuild Behaviour |
+| :--- | :--- | :--- | :--- |
+| **Container Layer** | *(Created at `docker run`)* | Dynamic | Ephemeral **read-write** top layer; discarded when container is removed |
+| **Layer 6** | `EXPOSE 3000` / `CMD` | Minimal | Metadata only; no filesystem changes |
+| **Layer 5** | `COPY . .` | Varies | Application source code; changes most frequently |
+| **Layer 4** | `RUN npm install` | $\approx 50\text{ MB}$ | **Cached** unless `package*.json` changes |
+| **Layer 3** | `COPY package*.json ./` | Few KB | Separated from app code to maximise Layer 4 cache hits |
+| **Layer 2** | `WORKDIR /app` | Minimal | Sets working directory inside image |
+| **Layer 1** | `FROM node:18-alpine` | $\approx 40\text{ MB}$ | Shared read-only base OS + Node.js runtime |
 
 - **Critical Layer-Ordering Rule:** Place instructions that change **least frequently** (base image, dependency manifests, `npm install`) *before* instructions that change **most frequently** (`COPY . .`).
   - *Bad Order:* `COPY . .` before `RUN npm install` invalidates the dependency cache on **every single source code edit**.
@@ -535,10 +554,13 @@ Every `Dockerfile` instruction adds a cached, **read-only layer** stacked on top
 - When Docker Engine starts, it creates the default `bridge` network (`172.17.x.x`).
 - **Masquerading:** Because container IPs (`172.17.0.2`) are private and non-routable on the internet, the Docker host acts as a NAT gateway, **masking outbound container packets** so external servers see the routable host IP (`192.168.1.100`) and return responses cleanly back through the host bridge.
 
-```
-Container (172.17.0.2) ---> Docker Bridge ---> Host NAT (192.168.1.100) ---> Internet
-                                                  ^
-                                        Masquerading happens here
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    C["Container (172.17.0.2)"] --> B["Docker Bridge"] --> H["Host NAT Gateway (192.168.1.100)"] -->|"Masqueraded Traffic"| I["Internet"]
 ```
 
 ### Default Bridge Limitations vs User-Defined Bridge Networks
@@ -565,8 +587,13 @@ docker run -d --name app --network my-app-net myapp:latest
 
 Create explicit network boundaries so each tier only joins the networks it genuinely needs (Principle of Least Privilege):
 
-```
-Internet ---> [ web:80 ] ---> frontend net ---> [ api ] ---> backend net ---> [ db ]
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    Net["Internet"] --> W["web:80"] --> FN(["frontend network"]) --> A["api"] --> BN(["backend network"]) --> D[("db")]
 ```
 
 - `web` joins `frontend` only; `api` joins both `frontend` and `backend`; `db` joins `backend` only.
@@ -631,27 +658,32 @@ Managing a handful of containers manually via `docker run` or multi-container YA
 
 A Kubernetes cluster splits cleanly into a **Control Plane** (makes cluster decisions) and **Worker Nodes** (execute application workloads):
 
-```
-+-------------------------------------------------------------------+
-|                         CONTROL PLANE                             |
-|  +-----------------+   +--------------+   +--------------------+  |
-|  | kube-apiserver  |<->|     etcd     |   |   kube-scheduler   |  |
-|  | (REST Front-end)|   | (KV State DB)|   |  (Pod Placement)   |  |
-|  +--------+--------+   +--------------+   +---------+----------+  |
-|           ^                                         |             |
-|           |       +--------------------------+      |             |
-|           +------>| kube-controller-manager  |<-----+             |
-|           |       | (Reconciliation Loops)   |                    |
-+-----------|-------+--------------------------+--------------------+
-            |
-     +------+-----------------------------+
-     v                                    v
-+-------------------------+    +-------------------------+
-|      WORKER NODE 1      |    |      WORKER NODE 2      |
-|  kubelet | kube-proxy   |    |  kubelet | kube-proxy   |
-|  CRI Runtime (containerd)|   |  CRI Runtime (containerd)|
-|  [ Pod A ]   [ Pod B ]  |    |  [ Pod C ]   [ Pod D ]  |
-+-------------------------+    +-------------------------+
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart TD
+    subgraph CP["Control Plane"]
+        API["kube-apiserver"] <--> ETCD[("etcd State DB")]
+        SCH["kube-scheduler"] --> API
+        CM["controller-manager"] --> API
+    end
+
+    subgraph N1["Worker Node 1"]
+        K1["kubelet & kube-proxy"] --> CRI1["containerd"]
+        CRI1 --> P1A["Pod A"]
+        CRI1 --> P1B["Pod B"]
+    end
+
+    subgraph N2["Worker Node 2"]
+        K2["kubelet & kube-proxy"] --> CRI2["containerd"]
+        CRI2 --> P2A["Pod C"]
+        CRI2 --> P2B["Pod D"]
+    end
+
+    API --> K1
+    API --> K2
 ```
 
 ### Control Plane Components
@@ -850,11 +882,19 @@ tracestate: congo=t61rcWkgMzE
 
 ### The Four-Stage Deployment Pipeline and 12-Factor Alignment
 
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart LR
+    Src["Source Code"] --> B["1. Build"] --> T["2. Test"] --> P["3. Package"] --> D["4. Deploy"]
 ```
-Source Code ---> [ 1. Build ] ---> [ 2. Test ] ---> [ 3. Package ] ---> [ 4. Deploy ]
-                 Compile &         Unit, Int,       Build Container     Pull Image,
-                 Resolve Deps      Quality Checks   Tag & Push Registry Rollout & Verify
-```
+
+- **Build:** Compile source code, resolve dependencies, and generate artefacts.
+- **Test:** Run automated unit tests, integration tests, and code-quality checks.
+- **Package:** Build the container image, tag it with a version/SHA, and push to a registry.
+- **Deploy:** Pull the image to the target environment, roll out the update, and verify health.
 
 - **Four 12-Factor / 15-Factor Principles Embodied by CI/CD:**
   - **Factor I (Codebase):** One codebase tracked in version control; many deploys from the same codebase.
@@ -947,17 +987,20 @@ jobs:
 
 Loose coupling removes direct dependencies by inserting an **intermediary abstraction** between producers and consumers:
 
-```
-                  SOLUTIONS FOR LOOSE COUPLING
-                 /                            \
-         Synchronous                       Asynchronous
-        /           \                     /            \
-  Infrastructure  Application       Queue-Based     Topic-Based
-   Level: ELB     Level:            (1-to-1)        (1-to-Many)
-  (ALB / NLB)     Microservices     Amazon SQS      Amazon SNS
-                                           \        /
-                                            Amazon MQ
-                                    (Both Queues & Topics)
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart TD
+    Root["Loose Coupling Solutions"] --> Sync["Synchronous"]
+    Root --> Async["Asynchronous"]
+    Sync --> Infra["Infrastructure: ELB"]
+    Sync --> App["Application: Microservices"]
+    Async --> Q["Queue (1-to-1): SQS"]
+    Async --> T["Topic (1-to-Many): SNS"]
+    Q --> MQ["Amazon MQ (Both)"]
+    T --> MQ
 ```
 
 * * *
@@ -1008,17 +1051,23 @@ Loose coupling removes direct dependencies by inserting an **intermediary abstra
 
 ### The SNS + SQS Fanout Architecture Pattern (Image Upload Example)
 
-```
-Mobile Upload -> [S3 Bucket] -> Event -> [SNS Topic: ImageUploaded]
-                                           /          |          \
-                                          v           v           v
-                                 [SQS: Mobile] [SQS: Thumb]  [SQS: Web]
-                                       |             |            |
-                                       v             v            v
-                                  [ASG Mobile]  [ASG Thumb]  [ASG Web]
-                                       \             |            /
-                                        v            v           v
-                                        [S3 Bucket: Converted Images]
+```mermaid
+---
+config:
+  theme: neutral
+---
+flowchart TD
+    Mob["Mobile Upload"] --> S3In[("S3 Bucket: Uploaded Images")]
+    S3In -->|"S3 Event"| SNS["SNS Topic: ImageUploaded"]
+    SNS --> Q1["SQS: Mobile Queue"]
+    SNS --> Q2["SQS: Thumbnail Queue"]
+    SNS --> Q3["SQS: Web Queue"]
+    Q1 --> A1["ASG: Mobile Sizing"]
+    Q2 --> A2["ASG: Thumbnail Worker"]
+    Q3 --> A3["ASG: Web Sizing"]
+    A1 --> S3Out[("S3 Bucket: Converted Images")]
+    A2 --> S3Out
+    A3 --> S3Out
 ```
 
 - Combining SNS (fanout) with per-consumer SQS queues gives both **1-to-many broadcast** AND **durable persistence + independent Auto Scaling per consumer tier**!
